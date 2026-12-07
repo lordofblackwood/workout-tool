@@ -561,3 +561,17 @@ test('importing legacy and current backups preserves active results, undo snapsh
   assert.deepEqual(withoutFailureTracking(legacyImport.readSavedState()), withoutFailureTracking(fixture));
   assert.equal(legacyImport.readSavedState().exercises.find((exercise) => exercise.id === 'bicep-curls').highestFailedIndex, 14);
 });
+
+test('running totals follow the selected speed and volume through logging and undo', () => {
+  const app = createApp();
+  app.view('exercises');
+  app.change('running', 'currentIndex', 5);
+  app.change('running', 'sets', 3);
+  app.change('running', 'goalReps', 5);
+  app.view('workout');
+  assert.ok(app.text().includes('15 min of running · 1.38 mi · 10:55 /mi'));
+  app.click('log-success', 'running');
+  assert.ok(app.text().includes('5 min of running · 0.50 mi · 10:00 /mi'));
+  app.click('undo-result', 'running');
+  assert.ok(app.text().includes('15 min of running · 1.38 mi · 10:55 /mi'));
+});

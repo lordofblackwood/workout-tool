@@ -164,6 +164,10 @@ function renderExercise(exercise, result) {
   levelBlock.append(el("p", currentWeight(exercise), "level-value"));
   levelBlock.append(el("p", `${prescriptionText(exercise, prescription)} · benchmark ${exercise.levels[exercise.benchmarkIndex]}`, "prescription-meta"));
 
+  if (exercise.volumeUnit === "minutes") {
+    levelBlock.append(el("p", runningPlanText(prescription, currentWeight(exercise)), "prescription-meta"));
+  }
+
   const progressRow = el("div", undefined, "progress-row");
   const track = el("div", undefined, "progress-track");
   const fill = el("div", undefined, "progress-fill");
@@ -738,6 +742,19 @@ function prescriptionText(exercise, prescription, compact = false) {
   const timed = exercise.volumeUnit === "minutes";
   if (compact) return `${prescription.sets}×${prescription.reps}${timed ? " min" : ""}`;
   return `${prescription.sets} ${prescription.sets === 1 ? "set" : "sets"} × ${prescription.reps} ${timed ? (prescription.reps === 1 ? "minute" : "minutes") : "reps"}`;
+}
+
+function runningPlanText(prescription, speedLabel) {
+  const minutes = prescription.sets * prescription.reps;
+  const duration = `${minutes} min of running`;
+  const match = /^(\d+(?:\.\d+)?)\s*mph$/i.exec(String(speedLabel).trim());
+  const mph = match ? Number(match[1]) : 0;
+  if (!Number.isFinite(mph) || mph <= 0) return duration;
+
+  const miles = minutes * mph / 60;
+  const secondsPerMile = Math.round(3600 / mph);
+  const pace = `${Math.floor(secondsPerMile / 60)}:${String(secondsPerMile % 60).padStart(2, "0")}`;
+  return `${duration} · ${miles.toFixed(2)} mi · ${pace} /mi`;
 }
 
 function nearestLevelIndex(levels, weight) {
