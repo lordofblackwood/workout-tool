@@ -280,6 +280,8 @@ function renderHistory() {
     empty.append(el("p", "Finish your first workout and it will show up here.", "muted"));
     app.append(empty);
   } else {
+    const running = runningHistoryCard(state.sessions);
+    if (running) app.append(running);
     const list = el("div", undefined, "history-list");
     state.sessions.forEach((session) => list.append(renderHistoryCard(session)));
     app.append(list);
@@ -301,6 +303,49 @@ function renderHistory() {
   dataCard.append(actions);
   app.append(dataCard);
   if (notice) app.append(el("p", notice, "notice"));
+}
+
+function runningHistoryCard(sessions) {
+  const today = new Date();
+  const end = dateKey(today);
+  const start = new Date(today);
+  start.setDate(start.getDate() - 6);
+  const recentStart = dateKey(start);
+  start.setDate(start.getDate() - 7);
+  const previousStart = dateKey(start);
+  const totals = ["Last 7 days", "Previous 7 days"].map(label => ({
+    label, runs: 0, minutes: 0, miles: 0, missingSpeed: false
+  }));
+
+  let hasRunningHistory = false;
+  for (const session of sessions) {
+    const day = sessionDateKey(session);
+    for (const entry of session.exercises) {
+      if (entry.exerciseId !== "running" || entry.outcome !== "success") continue;
+      hasRunningHistory = true;
+      if (!day || day < previousStart || day > end) continue;
+      const minutes = entry.sets * entry.reps;
+      if (!Number.isFinite(minutes) || minutes <= 0) continue;
+      const period = totals[day >= recentStart ? 0 : 1];
+      period.runs++;
+      period.minutes += minutes;
+      const mph = runningSpeed(entry.weight);
+      if (mph) period.miles += minutes * mph / 60;
+      else period.missingSpeed = true;
+    }
+  }
+  if (!hasRunningHistory) return null;
+  const card = el("section", undefined, "history-card");
+  card.append(el("h3", "Treadmill running"));
+  const rows = el("ul", undefined, "result-list");
+  for (const period of totals) {
+    const row = el("li");
+    const distance = period.missingSpeed ? "distance unavailable" : `${period.miles.toFixed(2)} mi`;
+    row.append(el("span", period.label), el("strong", `${period.runs} ${period.runs === 1 ? "run" : "runs"} · ${period.minutes} min · ${distance}`));
+    rows.append(row);
+  }
+  card.append(rows, el("p", "Runs marked Done in saved workouts. Mileage is estimated from logged speed and minutes.", "helper-text"));
+  return card;
 }
 
 function renderHistoryCard(session) {
@@ -744,12 +789,17 @@ function prescriptionText(exercise, prescription, compact = false) {
   return `${prescription.sets} ${prescription.sets === 1 ? "set" : "sets"} × ${prescription.reps} ${timed ? (prescription.reps === 1 ? "minute" : "minutes") : "reps"}`;
 }
 
+function runningSpeed(speedLabel) {
+  const match = /^(\d+(?:\.\d+)?)\s*mph$/i.exec(String(speedLabel).trim());
+  const mph = match ? Number(match[1]) : 0;
+  return Number.isFinite(mph) && mph > 0 ? mph : 0;
+}
+
 function runningPlanText(prescription, speedLabel) {
   const minutes = prescription.sets * prescription.reps;
   const duration = `${minutes} min of running`;
-  const match = /^(\d+(?:\.\d+)?)\s*mph$/i.exec(String(speedLabel).trim());
-  const mph = match ? Number(match[1]) : 0;
-  if (!Number.isFinite(mph) || mph <= 0) return duration;
+  const mph = runningSpeed(speedLabel);
+  if (!mph) return duration;
 
   const miles = minutes * mph / 60;
   const secondsPerMile = Math.round(3600 / mph);

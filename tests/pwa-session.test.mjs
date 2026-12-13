@@ -575,3 +575,26 @@ test('running totals follow the selected speed and volume through logging and un
   app.click('undo-result', 'running');
   assert.ok(app.text().includes('15 min of running · 1.38 mi · 10:55 /mi'));
 });
+
+test('History compares completed runs across two seven-day windows without changing saved sessions', () => {
+  const saved = structuredClone(initialState);
+  function session(daysAgo, outcome = 'success', weight = '6 mph') {
+    const date = new Date();
+    date.setDate(date.getDate() - daysAgo);
+    date.setHours(12, 0, 0, 0);
+    return {
+      id: String(daysAgo), completedAt: date.toISOString(),
+      exercises: [{ exerciseId: 'running', name: 'Running', volumeUnit: 'minutes', sets: 2, reps: 5, weight, outcome }]
+    };
+  }
+  saved.sessions = [session(0), session(6), session(7), session(13, 'success', '5 mph'), session(14), session(-1), session(1, 'failure'), session(2, 'skipped')];
+  const app = createApp(saved);
+  app.view('history');
+  assert.match(app.text(), /Last 7 days\n2 runs · 20 min · 2\.00 mi/);
+  assert.match(app.text(), /Previous 7 days\n2 runs · 20 min · 1\.83 mi/);
+  assert.deepEqual(app.readSavedState().sessions, saved.sessions);
+  saved.sessions = [session(0, 'success', 'custom')];
+  const imported = createApp(saved);
+  imported.view('history');
+  assert.match(imported.text(), /1 run · 10 min · distance unavailable/);
+});
