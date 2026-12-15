@@ -334,6 +334,20 @@ h3 {
   text-decoration: underline;
 }
 
+@media (any-pointer: coarse) {
+  .logged-state {
+    padding-block: 0.2rem;
+  }
+
+  .logged-state .link-button {
+    flex-shrink: 0;
+    min-width: 44px;
+    min-height: 44px;
+    padding-inline: 0.4rem;
+    font-size: 0.875rem;
+  }
+}
+
 .section-heading {
   align-items: flex-end;
   margin: 0 0 1rem;

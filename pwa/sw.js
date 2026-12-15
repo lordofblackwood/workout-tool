@@ -1,8 +1,8 @@
-const CACHE_NAME = "accessory-lift-tracker-v19";
+const CACHE_NAME = "accessory-lift-tracker-v20";
 const APP_SHELL = [
   "./",
   "./index.html",
-  "./styles.css?v=4",
+  "./styles.css?v=5",
   "./app.js?v=14",
   "./progression.mjs?v=2",
   "./manifest.webmanifest",
