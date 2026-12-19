@@ -76,6 +76,8 @@ function handleClick(event) {
   if (["log-success", "log-failure", "log-skipped"].includes(action)) {
     const outcomes = { "log-success": "success", "log-failure": "failure", "log-skipped": "skipped" };
     logResult(exerciseId, outcomes[action]);
+  } else if (action === "scared" || action === "undo-backoff") {
+    changeBackoff(exerciseId, action === "undo-backoff");
   } else if (action === "undo-result") {
     undoResult(exerciseId);
   } else if (action === "complete-workout") {
@@ -185,10 +187,23 @@ function renderExercise(exercise, result) {
     loggedState.append(button("Undo", "link-button", "undo-result", exercise.id));
     card.append(loggedState);
   } else {
-    const actions = el("div", undefined, "button-row three-actions");
+    const timed = exercise.volumeUnit === "minutes";
+    const steps = state.active.backoffs[exercise.id];
+    if (steps?.length) {
+      const note = el("div", undefined, "logged-state");
+      note.append(el("span", "Passed on " + steps.map(step => exercise.levels[step.currentIndex]).join(", ")));
+      note.append(button("Undo", "link-button", "undo-backoff", exercise.id));
+      card.append(note);
+    }
+    const actions = el("div", undefined, timed ? "button-row three-actions" : "button-row");
     actions.append(button("Done", "button primary", "log-success", exercise.id));
     actions.append(button("Failed", "button danger", "log-failure", exercise.id));
     actions.append(button("Skip", "button", "log-skipped", exercise.id));
+    if (!timed) {
+      const scared = button("Scared", "button", "scared", exercise.id);
+      scared.disabled = exercise.currentIndex <= exercise.baseIndex;
+      actions.append(scared);
+    }
     card.append(actions);
   }
   return card;
@@ -234,15 +249,15 @@ function renderExerciseSettingCard(exercise) {
   repsInput.value = prescription.reps;
   repsInput.dataset.exerciseField = "goalReps";
   repsInput.dataset.exerciseId = exercise.id;
-  repsInput.disabled = Boolean(state.active.results[exercise.id]);
+  repsInput.disabled = hasWorkoutChanges(exercise.id);
   repsLabel.append(repsInput);
   controls.append(repsLabel);
   card.append(controls);
 
   const footer = el("div", undefined, "settings-footer");
-  footer.append(el("span", state.active.results[exercise.id] ? "Undo this workout result before editing." : `Each ${timed ? "speed" : "weight"} remembers its volume. Failure drops ${FAILURE_DROP_LEVELS} levels.`, "helper-text"));
+  footer.append(el("span", hasWorkoutChanges(exercise.id) ? "Undo this workout change before editing." : `Each ${timed ? "speed" : "weight"} remembers its volume. Failure drops ${FAILURE_DROP_LEVELS} levels.`, "helper-text"));
   const reset = button("Reset to base", "button compact", "reset-exercise", exercise.id);
-  reset.disabled = Boolean(state.active.results[exercise.id]);
+  reset.disabled = hasWorkoutChanges(exercise.id);
   footer.append(reset);
   card.append(footer);
   return card;
@@ -254,7 +269,7 @@ function settingSelect(label, exercise, field, selectedValue, choices) {
   const select = document.createElement("select");
   select.dataset.exerciseField = field;
   select.dataset.exerciseId = exercise.id;
-  select.disabled = Boolean(state.active.results[exercise.id]);
+  select.disabled = hasWorkoutChanges(exercise.id);
   choices.forEach(([value, text]) => {
     const option = document.createElement("option");
     option.value = value;
@@ -360,13 +375,41 @@ function renderHistoryCard(session) {
   const results = el("ul", undefined, "result-list");
   session.exercises.forEach((entry) => {
     const row = el("li");
-    row.append(el("span", entry.name));
+    const name = el("span", entry.name);
+    if (Array.isArray(entry.passedWeights)) name.append(el("small", " · Passed on " + entry.passedWeights.join(", "), "meta"));
+    row.append(name);
     const labels = { success: "Done", failure: "Failed", skipped: "Skipped" };
     row.append(el("strong", `${labels[entry.outcome] || entry.outcome} · ${prescriptionText(entry, { sets: entry.sets || 1, reps: entry.reps || 5 }, true)} at ${entry.weight}`, `result-${entry.outcome}`));
     results.append(row);
   });
   card.append(results);
   return card;
+}
+
+function hasWorkoutChanges(id) {
+  return Boolean(state.active.results[id] || state.active.backoffs[id]?.length);
+}
+
+function changeBackoff(id, undo) {
+  const exercise = enabledExercises().find(item => item.id === id);
+  if (!exercise || state.active.results[id] || exercise.volumeUnit === "minutes") return;
+  const steps = state.active.backoffs[id] ?? [];
+  if (undo) {
+    if (!steps.length) return;
+    restoreExercise(exercise, steps.pop());
+    if (!steps.length) delete state.active.backoffs[id];
+  } else {
+    if (exercise.currentIndex <= exercise.baseIndex) return;
+    steps.push(exerciseSnapshot(exercise));
+    state.active.backoffs[id] = steps;
+    const lighter = progressExercise(exercise, "failure", FAILURE_DROP_LEVELS);
+    // Use the rebuild prescription without recording an attempted failure.
+    exercise.currentIndex = lighter.currentIndex;
+    exercise.volumeChart = lighter.volumeChart;
+  }
+  notice = exercise.name + " · " + currentWeight(exercise) + " · " + prescriptionText(exercise, prescriptionAt(exercise), true);
+  persist();
+  render();
 }
 
 function logResult(exerciseId, outcome) {
@@ -443,7 +486,9 @@ function completeWorkout() {
         weight: currentWeight(exercise),
         ...prescriptionAt(exercise)
       };
-      return { exerciseId: exercise.id, name: exercise.name, equipment: exercise.equipment, weight: result.weight, sets: result.sets, reps: result.reps, outcome: result.outcome, ...volumeMetadata(exercise) };
+      const steps = state.active.backoffs[exercise.id];
+      const passed = steps?.length ? { passedWeights: steps.map(step => exercise.levels[step.currentIndex]) } : {};
+      return { ...passed, exerciseId: exercise.id, name: exercise.name, equipment: exercise.equipment, weight: result.weight, sets: result.sets, reps: result.reps, outcome: result.outcome, ...volumeMetadata(exercise) };
     })
   };
   state.sessions.unshift(session);
@@ -457,11 +502,11 @@ function completeWorkout() {
 }
 
 function resetWorkout() {
-  const resultIds = Object.keys(state.active.results);
-  if (resultIds.length && !window.confirm("Reset this workout and undo its progression changes?")) return;
+  const resultIds = new Set([...Object.keys(state.active.results), ...Object.keys(state.active.backoffs)]);
+  if (resultIds.size && !window.confirm("Reset this workout and undo its progression changes?")) return;
   resultIds.forEach((exerciseId) => {
     const exercise = state.exercises.find((item) => item.id === exerciseId);
-    if (exercise) restoreExercise(exercise, state.active.results[exerciseId].before);
+    if (exercise) restoreExercise(exercise, state.active.backoffs[exerciseId]?.[0] ?? state.active.results[exerciseId].before);
   });
   state.active = makeActiveWorkout();
   notice = "Workout reset.";
@@ -472,8 +517,8 @@ function resetWorkout() {
 function toggleExercise(exerciseId) {
   const exercise = state.exercises.find((item) => item.id === exerciseId);
   if (!exercise) return;
-  if (state.active.results[exerciseId]) {
-    notice = "Undo this exercise’s current result before excluding it.";
+  if (hasWorkoutChanges(exerciseId)) {
+    notice = "Undo this exercise’s workout changes before excluding it.";
     render();
     return;
   }
@@ -490,7 +535,7 @@ function toggleExercise(exerciseId) {
 
 function resetExercise(exerciseId) {
   const exercise = state.exercises.find((item) => item.id === exerciseId);
-  if (!exercise || state.active.results[exerciseId]) return;
+  if (!exercise || hasWorkoutChanges(exerciseId)) return;
   exercise.currentIndex = exercise.baseIndex;
   exercise.benchmarkIndex = exercise.baseIndex;
   exercise.highestFailedIndex = null;
@@ -502,7 +547,7 @@ function resetExercise(exerciseId) {
 
 function updateExerciseField(exerciseId, field, value) {
   const exercise = state.exercises.find((item) => item.id === exerciseId);
-  if (!exercise || state.active.results[exerciseId]) return;
+  if (!exercise || hasWorkoutChanges(exerciseId)) return;
   const numeric = Number(value);
   if (!Number.isInteger(numeric)) return;
 
@@ -720,7 +765,15 @@ function normalizeActive(active, exercises, sessions) {
       loggedAt: String(result.loggedAt || new Date().toISOString())
     };
   });
-  return { date: String(active.date), startedAt: String(active.startedAt || new Date().toISOString()), results };
+  const backoffs = {};
+  for (const exercise of exercises) {
+    const steps = active.backoffs?.[exercise.id];
+    if (!Array.isArray(steps) || !steps.length || exercise.volumeUnit === "minutes") continue;
+    if (steps.every(step => Number.isInteger(step?.currentIndex))) {
+      backoffs[exercise.id] = steps.map(step => normalizeSnapshot(step, exercise, sessions));
+    }
+  }
+  return { backoffs, date: String(active.date), startedAt: String(active.startedAt || new Date().toISOString()), results };
 }
 
 function normalizeSnapshot(snapshot, exercise, sessions = []) {
@@ -751,7 +804,7 @@ function makeInitialState() {
 }
 
 function makeActiveWorkout() {
-  return { date: dateKey(), startedAt: new Date().toISOString(), results: {} };
+  return { date: dateKey(), startedAt: new Date().toISOString(), results: {}, backoffs: {} };
 }
 
 function exerciseSnapshot(exercise) {

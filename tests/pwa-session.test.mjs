@@ -598,3 +598,40 @@ test('History compares completed runs across two seven-day windows without chang
   imported.view('history');
   assert.match(imported.text(), /1 run · 10 min · distance unavailable/);
 });
+
+test('Scared keeps the lift open, preserves other results and records only the attempted weight', () => {
+  const app = createApp();
+  const [lift, other] = app.readState().exercises;
+  app.click('log-success', other.id);
+  const previous = app.readState().active.results[other.id];
+  app.click('scared', lift.id);
+  const restored = createApp(app.readSavedState());
+  const state = restored.readState();
+  const lighter = progression.progressExercise(lift, 'failure', 5);
+  assert.equal(state.active.results[lift.id], undefined);
+  assert.deepEqual(state.active.results[other.id], previous);
+  assert.equal(state.exercises[0].currentIndex, lift.currentIndex - 5);
+  assert.deepEqual(state.exercises[0].volumeChart, lighter.volumeChart);
+  assert.equal(state.exercises[0].highestFailedIndex, null);
+  restored.click('log-success', lift.id);
+  restored.click('complete-workout');
+  const entry = restored.readSavedState().sessions[0].exercises[0];
+  assert.deepEqual(entry.passedWeights, ['25 lb']);
+  assert.equal(entry.weight, '12.5 lb');
+  assert.equal(entry.outcome, 'success');
+});
+
+test('Repeated backoffs stop at the minimum and unwind with undo or reset', () => {
+  const app = createApp();
+  const lift = app.readState().exercises[0];
+  app.click('scared', lift.id);
+  app.click('scared', lift.id);
+  assert.equal(app.actionButton('scared', lift.id).disabled, true);
+  app.click('log-failure', lift.id);
+  const restored = createApp(app.readSavedState());
+  restored.click('undo-result', lift.id);
+  restored.click('undo-backoff', lift.id);
+  assert.equal(restored.readState().exercises[0].currentIndex, lift.currentIndex - 5);
+  restored.click('reset-workout');
+  assert.deepEqual(restored.readState().exercises[0], lift);
+});
