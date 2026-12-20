@@ -312,6 +312,10 @@ h3 {
   font-weight: 750;
 }
 
+.logged-state + .button-row {
+  margin-top: 1.25rem;
+}
+
 .logged-state.success {
   color: var(--success);
 }
