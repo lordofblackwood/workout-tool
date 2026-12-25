@@ -702,3 +702,46 @@ test('a legacy active failure counts exactly once across reload and the next ret
   const curl = retry.readState().exercises.find(lift => lift.id === id);
   assert.deepEqual(progression.prescriptionAt(curl), { sets: 3, reps: 5 });
 });
+
+test('older running backups recover unresolved attempts and active results exactly once', () => {
+  const fixture = workoutState(0);
+  delete fixture.tracksRunningRebuilds;
+  const run = fixture.exercises.find(x => x.id === 'running');
+  run.enabled = true;
+  run.currentIndex = run.benchmarkIndex = run.highestFailedIndex = 8;
+  const entry = (weight, outcome) => ({
+    ...historyEntry(run, { weight, outcome, sets: 1, reps: 5 }), volumeUnit: 'minutes'
+  });
+  fixture.sessions = [
+    entry('7 mph', 'skipped'), entry('6 mph', 'success'),
+    entry('6 mph', 'failure'), entry('7 mph', 'failure')
+  ].map((e, i) => ({ id: String(i), date: '2026-01-01', exercises: [e] }));
+  const app = createApp(fixture);
+  const running = state => state.exercises.find(x => x.id === 'running');
+  const before = running(app.readState());
+  assert.deepEqual(before.rebuilds, { '8:1:5': { sets: 2, reps: 5 } });
+  assert.deepEqual(before.volumeChart, run.volumeChart);
+  app.click('log-failure', 'running');
+  const legacy = app.readSavedState();
+  delete legacy.tracksRunningRebuilds;
+  running(legacy).rebuilds = {};
+  legacy.active.results.running.before.rebuilds = {};
+  const imported = createApp();
+  imported.importBackup(legacy);
+  const reloaded = createApp(imported.readSavedState());
+  const after = running(reloaded.readState());
+  assert.deepEqual(after.rebuilds, { '8:1:5': { sets: 3, reps: 5 } });
+  assert.deepEqual(after.volumeChart, running(legacy).volumeChart);
+  reloaded.click('undo-result', 'running');
+  assert.deepEqual(running(reloaded.readState()), before);
+  reloaded.click('log-success', 'running');
+  const cleared = createApp(reloaded.readSavedState()).readState();
+  assert.deepEqual(running(cleared).rebuilds, {});
+  assert.deepEqual(cleared.sessions, fixture.sessions);
+});
+
+test('History puts export before the workout list and leaves reset below it', () => {
+  const app = createApp(legacyCurlState());
+  app.view('history');
+  assert.match(app.text(), /Workout history[\s\S]*Export backup[\s\S]*Bicep Curls[\s\S]*Reset all data/);
+});

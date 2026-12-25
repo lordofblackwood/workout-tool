@@ -40,8 +40,8 @@ export function laterPrescription(left, right) {
   return prescriptionRank(a) >= prescriptionRank(b) ? a : b;
 }
 
-// The volume chart describes what to do at a weight, not which failures led
-// there. Track the last rebuild for each unresolved weight and prescription.
+// The volume chart describes what to do at a weight or speed, not which failures led
+// there. Track the last rebuild for each unresolved level and prescription.
 function rebuildKey(index, { sets, reps }) {
   return `${index}:${sets}:${reps}`;
 }
@@ -72,27 +72,17 @@ export function progressExercise(exercise, outcome, failureDropLevels = 5) {
   const drop = Math.max(0, Number.isInteger(failureDropLevels) ? failureDropLevels : 5);
   const deloadIndex = Math.max(baseIndex, currentIndex - drop);
 
-  const timed = exercise.volumeUnit === 'minutes';
   const attempted = volumeChart[currentIndex];
-  if (!timed) next.rebuilds = updateRebuilds(exercise.rebuilds, currentIndex, attempted, outcome);
+  next.rebuilds = updateRebuilds(exercise.rebuilds, currentIndex, attempted, outcome);
 
   if (outcome === 'failure') {
     const highestFailedIndex = Number.isInteger(exercise.highestFailedIndex) && exercise.highestFailedIndex >= 0
       ? clamp(exercise.highestFailedIndex, 0, max)
       : -1;
     const corridorEnd = Math.max(currentIndex - 1, baseIndex);
-    if (timed) {
-      // Running keeps its existing speed-based progression.
-      const fresh = currentIndex > highestFailedIndex;
-      const target = nextPrescription(fresh ? attempted : volumeChart[corridorEnd]);
-      for (let index = deloadIndex; index <= corridorEnd; index += 1) {
-        volumeChart[index] = fresh ? { ...target } : laterPrescription(volumeChart[index], target);
-      }
-    } else {
-      const target = next.rebuilds[rebuildKey(currentIndex, attempted)];
-      for (let index = deloadIndex; index <= corridorEnd; index += 1) {
-        volumeChart[index] = { ...target };
-      }
+    const target = next.rebuilds[rebuildKey(currentIndex, attempted)];
+    for (let index = deloadIndex; index <= corridorEnd; index += 1) {
+      volumeChart[index] = { ...target };
     }
     next.currentIndex = deloadIndex;
     next.highestFailedIndex = Math.max(highestFailedIndex, currentIndex);

@@ -5,7 +5,7 @@ import {
   prescriptionAt,
   progressExercise,
   updateRebuilds
-} from "./progression.mjs?v=3";
+} from "./progression.mjs?v=4";
 
 const STORAGE_KEY = "accessory-lift-tracker-v1";
 const STATE_VERSION = 4;
@@ -283,12 +283,13 @@ function settingSelect(label, exercise, field, selectedValue, choices) {
 }
 
 function renderHistory() {
-  const heading = el("div", undefined, "section-heading");
+  const heading = el("div", undefined, "section-heading history-header");
   const headingText = el("div");
   headingText.append(el("h2", "Workout history"));
   headingText.append(el("p", `${state.sessions.length} completed ${state.sessions.length === 1 ? "workout" : "workouts"}`, "meta"));
-  heading.append(headingText);
+  heading.append(headingText, button("Export backup", "button", "export"));
   app.append(heading);
+  if (notice) app.append(el("p", notice, "notice"));
 
   if (state.sessions.length === 0) {
     const empty = el("section", undefined, "empty-card");
@@ -307,7 +308,6 @@ function renderHistory() {
   dataCard.append(el("h2", "Your data"));
   dataCard.append(el("p", "Everything is saved in this browser. Export a backup before changing devices.", "helper-text"));
   const actions = el("div", undefined, "data-actions");
-  actions.append(button("Export backup", "button", "export"));
   const label = el("label", undefined, "file-label");
   label.append("Import backup");
   const input = document.createElement("input");
@@ -318,7 +318,6 @@ function renderHistory() {
   actions.append(label, button("Reset all data", "button danger", "reset-data"));
   dataCard.append(actions);
   app.append(dataCard);
-  if (notice) app.append(el("p", notice, "notice"));
 }
 
 function runningHistoryCard(sessions) {
@@ -622,6 +621,16 @@ function loadState() {
 function normalizeState(value) {
   if (!value || !Array.isArray(value.exercises) || !Array.isArray(value.sessions)) return null;
   const savedVersion = Number.isInteger(value.version) ? value.version : 1;
+  // Old saves wrote empty running rebuilds even after a failure. Treat these
+  // placeholders as missing so history and the active attempt can restore them.
+  if (!value.tracksRunningRebuilds) {
+    for (const saved of value.exercises) {
+      if (saved?.id !== "running" && saved?.volumeUnit !== "minutes") continue;
+      for (const record of [saved, value.active?.results?.[saved.id]?.before]) {
+        if (record?.rebuilds && !Object.keys(record.rebuilds).length) delete record.rebuilds;
+      }
+    }
+  }
   const sessions = value.sessions;
   const savedById = new Map(value.exercises.filter(Boolean).map((exercise) => [String(exercise.id), exercise]));
   const defaultsById = new Map(DEFAULT_EXERCISES.map((exercise) => [exercise.id, exercise]));
@@ -636,7 +645,7 @@ function normalizeState(value) {
     const source = savedById.get(exercise.id);
     const result = active.results[exercise.id];
     // Old active results are already reflected in the chart, but not in history.
-    if (result && !source?.rebuilds && exercise.volumeUnit !== "minutes") {
+    if (result && !source?.rebuilds) {
       exercise.rebuilds = updateRebuilds(result.before.rebuilds, result.levelIndex, result, result.outcome);
     }
     // An already-applied legacy result needs failure tracking, not another progression step.
@@ -644,7 +653,7 @@ function normalizeState(value) {
       exercise.highestFailedIndex = Math.max(exercise.highestFailedIndex ?? -1, result.levelIndex);
     }
   });
-  return { version: STATE_VERSION, exercises, sessions, active };
+  return { version: STATE_VERSION, tracksRunningRebuilds: true, exercises, sessions, active };
 }
 
 function normalizeExercise(saved, fallback, savedVersion, sessions) {
@@ -689,7 +698,6 @@ function normalizeExercise(saved, fallback, savedVersion, sessions) {
 // Version 4 backups predate per-prescription tracking. Recover only unresolved
 // attempts, without replaying progression into stored charts or changing logs.
 function normalizeRebuilds(source, exercise, sessions) {
-  if (exercise.volumeUnit === "minutes") return {};
   if (source?.rebuilds && typeof source.rebuilds === "object") {
     return Object.fromEntries(Object.entries(source.rebuilds)
       .filter(([key]) => /^\d+:[1-3]:[1-9]\d?$/.test(key) && Number(key.split(":")[0]) < exercise.levels.length)
@@ -831,7 +839,7 @@ function replayActiveResults(active, exercises) {
 }
 
 function makeInitialState() {
-  return { version: STATE_VERSION, exercises: structuredClone(DEFAULT_EXERCISES), sessions: [], active: makeActiveWorkout() };
+  return { version: STATE_VERSION, tracksRunningRebuilds: true, exercises: structuredClone(DEFAULT_EXERCISES), sessions: [], active: makeActiveWorkout() };
 }
 
 function makeActiveWorkout() {

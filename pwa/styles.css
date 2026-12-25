@@ -357,6 +357,12 @@ h3 {
   margin: 0 0 1rem;
 }
 
+.history-header {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
 .section-heading p {
   margin: 0;
 }
