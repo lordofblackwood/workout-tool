@@ -294,3 +294,31 @@ test('different volume at the same weight starts fresh, skips preserve and succe
   assert.deepEqual(prescriptionAt(progressExercise({ ...cleared, currentIndex: 7 }, 'failure')), { sets: 2, reps: 5 });
   assert.deepEqual(prescriptionAt(progressExercise(retry, 'failure')), { sets: 3, reps: 5 });
 });
+
+test('clearing slower runs removes their penalties without erasing a faster failed run', () => {
+  for (const retries of [1, 2]) {
+    let run = progressExercise(runningAt(6.5), 'failure');
+    for (let i = 0; i < retries; i++) {
+      run = progressExercise(succeedUntil(run, 6), 'failure'); // 6 mph
+    }
+    run = succeedUntil(run, 7); // finish 6 mph, return to 6.5
+    assert.deepEqual(run.rebuilds, { '7:1:5': { sets: 2, reps: 5 } });
+    run = progressExercise(run, 'failure');
+    assert.equal(run.levels[run.currentIndex], '4 mph');
+    assert.deepEqual(run.volumeChart.slice(2, 7), makeVolumeChart(5, { sets: 3, reps: 5 }));
+    run = progressExercise(succeedUntil(run, 7), 'success');
+    assert.deepEqual(run.rebuilds, {});
+    run = progressExercise({ ...run, currentIndex: 7 }, 'failure');
+    assert.deepEqual(prescriptionAt(run), { sets: 2, reps: 5 });
+  }
+});
+
+test('running tracks different minutes at the same speed independently until success', () => {
+  let run = progressExercise(runningAt(7), 'failure');
+  run = succeedUntil(run, 8);
+  run.volumeChart[8] = { sets: 1, reps: 6 };
+  run = progressExercise(run, 'failure');
+  assert.deepEqual(prescriptionAt(run), { sets: 2, reps: 6 });
+  run = progressExercise(succeedUntil(run, 8), 'success');
+  assert.deepEqual(run.rebuilds, {});
+});
