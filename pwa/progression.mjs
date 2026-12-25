@@ -40,6 +40,22 @@ export function laterPrescription(left, right) {
   return prescriptionRank(a) >= prescriptionRank(b) ? a : b;
 }
 
+// The volume chart describes what to do at a weight, not which failures led
+// there. Track the last rebuild for each unresolved weight and prescription.
+function rebuildKey(index, { sets, reps }) {
+  return `${index}:${sets}:${reps}`;
+}
+
+export function updateRebuilds(rebuilds = {}, index, prescription, outcome) {
+  if (outcome === 'success') {
+    // Completing a lighter rebuild must not clear a heavier sticking point.
+    return Object.fromEntries(Object.entries(rebuilds).filter(([key]) => Number(key.split(':')[0]) > index));
+  }
+  if (outcome !== 'failure') return rebuilds;
+  const key = rebuildKey(index, prescription);
+  return { ...rebuilds, [key]: nextPrescription(rebuilds[key] ?? prescription) };
+}
+
 export function progressExercise(exercise, outcome, failureDropLevels = 5) {
   if (!['success', 'failure', 'skipped'].includes(outcome)) throw new TypeError(`Unknown outcome: ${outcome}`);
 
@@ -56,18 +72,27 @@ export function progressExercise(exercise, outcome, failureDropLevels = 5) {
   const drop = Math.max(0, Number.isInteger(failureDropLevels) ? failureDropLevels : 5);
   const deloadIndex = Math.max(baseIndex, currentIndex - drop);
 
+  const timed = exercise.volumeUnit === 'minutes';
+  const attempted = volumeChart[currentIndex];
+  if (!timed) next.rebuilds = updateRebuilds(exercise.rebuilds, currentIndex, attempted, outcome);
+
   if (outcome === 'failure') {
     const highestFailedIndex = Number.isInteger(exercise.highestFailedIndex) && exercise.highestFailedIndex >= 0
       ? clamp(exercise.highestFailedIndex, 0, max)
       : -1;
-    const freshRebuild = currentIndex > highestFailedIndex;
-    const lowerReferenceIndex = currentIndex > baseIndex ? currentIndex - 1 : currentIndex;
-    const rebuildingPrescription = nextPrescription(volumeChart[freshRebuild ? currentIndex : lowerReferenceIndex]);
-    const corridorEnd = currentIndex > baseIndex ? currentIndex - 1 : currentIndex;
-    for (let index = deloadIndex; index <= corridorEnd; index += 1) {
-      volumeChart[index] = freshRebuild
-        ? { ...rebuildingPrescription }
-        : laterPrescription(volumeChart[index], rebuildingPrescription);
+    const corridorEnd = Math.max(currentIndex - 1, baseIndex);
+    if (timed) {
+      // Running keeps its existing speed-based progression.
+      const fresh = currentIndex > highestFailedIndex;
+      const target = nextPrescription(fresh ? attempted : volumeChart[corridorEnd]);
+      for (let index = deloadIndex; index <= corridorEnd; index += 1) {
+        volumeChart[index] = fresh ? { ...target } : laterPrescription(volumeChart[index], target);
+      }
+    } else {
+      const target = next.rebuilds[rebuildKey(currentIndex, attempted)];
+      for (let index = deloadIndex; index <= corridorEnd; index += 1) {
+        volumeChart[index] = { ...target };
+      }
     }
     next.currentIndex = deloadIndex;
     next.highestFailedIndex = Math.max(highestFailedIndex, currentIndex);

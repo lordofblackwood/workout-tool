@@ -3,8 +3,9 @@ import {
   normalizePrescription,
   normalizeVolumeChart,
   prescriptionAt,
-  progressExercise
-} from "./progression.mjs?v=2";
+  progressExercise,
+  updateRebuilds
+} from "./progression.mjs?v=3";
 
 const STORAGE_KEY = "accessory-lift-tracker-v1";
 const STATE_VERSION = 4;
@@ -57,7 +58,7 @@ registerServiceWorker();
 
 function defaultExercise(id, name, equipment, levels, startingWeight) {
   const currentIndex = Math.max(0, levels.indexOf(startingWeight));
-  return { id, name, equipment, levels: [...levels], baseIndex: 0, currentIndex, benchmarkIndex: currentIndex, highestFailedIndex: null, volumeChart: makeVolumeChart(levels.length), enabled: true };
+  return { id, name, equipment, levels: [...levels], baseIndex: 0, currentIndex, benchmarkIndex: currentIndex, highestFailedIndex: null, rebuilds: {}, volumeChart: makeVolumeChart(levels.length), enabled: true };
 }
 
 function handleClick(event) {
@@ -406,6 +407,7 @@ function changeBackoff(id, undo) {
     // Use the rebuild prescription without recording an attempted failure.
     exercise.currentIndex = lighter.currentIndex;
     exercise.volumeChart = lighter.volumeChart;
+    exercise.rebuilds = lighter.rebuilds;
   }
   notice = exercise.name + " · " + currentWeight(exercise) + " · " + prescriptionText(exercise, prescriptionAt(exercise), true);
   persist();
@@ -419,7 +421,6 @@ function logResult(exerciseId, outcome) {
 
   const before = exerciseSnapshot(exercise);
   const prescription = prescriptionAt(exercise);
-  const freshRebuild = outcome === "failure" && (exercise.highestFailedIndex === null || exercise.currentIndex > exercise.highestFailedIndex);
   state.active.results[exerciseId] = {
     outcome,
     levelIndex: exercise.currentIndex,
@@ -437,9 +438,7 @@ function logResult(exerciseId, outcome) {
     success: before.currentIndex === exercise.levels.length - 1
       ? `Success logged at the highest ${levelName}. Volume advanced and the next prescription drops ${FAILURE_DROP_LEVELS} levels.`
       : `Success logged. The next ${levelName} uses its stored prescription.`,
-    failure: freshRebuild
-      ? `Failure logged at a new ${levelName}. A fresh rebuild starts one volume step above this prescription, ${FAILURE_DROP_LEVELS} levels lower.`
-      : `Failure logged. The failed prescription stays here; the lower rebuild advances one volume step and drops ${FAILURE_DROP_LEVELS} levels.`,
+    failure: `Failure logged. Next up, ${prescriptionText(exercise, prescriptionAt(exercise), true)} at ${currentWeight(exercise)}.`,
     skipped: "Skipped. The prescription stays unchanged."
   };
   notice = messages[outcome];
@@ -453,6 +452,7 @@ function applyOutcome(exercise, outcome) {
   exercise.benchmarkIndex = progressed.benchmarkIndex;
   exercise.volumeChart = progressed.volumeChart;
   exercise.highestFailedIndex = progressed.highestFailedIndex;
+  exercise.rebuilds = progressed.rebuilds;
 }
 
 function undoResult(exerciseId) {
@@ -539,6 +539,7 @@ function resetExercise(exerciseId) {
   exercise.currentIndex = exercise.baseIndex;
   exercise.benchmarkIndex = exercise.baseIndex;
   exercise.highestFailedIndex = null;
+  exercise.rebuilds = {};
   exercise.volumeChart = makeVolumeChart(exercise.levels.length);
   notice = `${exercise.name} reset to ${currentWeight(exercise)}.`;
   persist();
@@ -634,6 +635,10 @@ function normalizeState(value) {
   else exercises.forEach((exercise) => {
     const source = savedById.get(exercise.id);
     const result = active.results[exercise.id];
+    // Old active results are already reflected in the chart, but not in history.
+    if (result && !source?.rebuilds && exercise.volumeUnit !== "minutes") {
+      exercise.rebuilds = updateRebuilds(result.before.rebuilds, result.levelIndex, result, result.outcome);
+    }
     // An already-applied legacy result needs failure tracking, not another progression step.
     if (!hasFailureIndex(source) && result?.outcome === "failure") {
       exercise.highestFailedIndex = Math.max(exercise.highestFailedIndex ?? -1, result.levelIndex);
@@ -675,9 +680,34 @@ function normalizeExercise(saved, fallback, savedVersion, sessions) {
     currentIndex,
     benchmarkIndex: normalizedBenchmarkIndex,
     highestFailedIndex: normalizeFailureIndex(source, { id, name, levels }, sessions),
+    rebuilds: normalizeRebuilds(source, { id, name, levels, ...volumeMetadata(fallback || source) }, sessions),
     volumeChart,
     enabled: source.enabled !== false
   };
+}
+
+// Version 4 backups predate per-prescription tracking. Recover only unresolved
+// attempts, without replaying progression into stored charts or changing logs.
+function normalizeRebuilds(source, exercise, sessions) {
+  if (exercise.volumeUnit === "minutes") return {};
+  if (source?.rebuilds && typeof source.rebuilds === "object") {
+    return Object.fromEntries(Object.entries(source.rebuilds)
+      .filter(([key]) => /^\d+:[1-3]:[1-9]\d?$/.test(key) && Number(key.split(":")[0]) < exercise.levels.length)
+      .map(([key, value]) => [key, normalizePrescription(value)]));
+  }
+  if (source?.highestFailedIndex === null) return {}; // Explicit exercise reset.
+  let rebuilds = {};
+  for (const session of [...sessions].reverse()) {
+    if (!Array.isArray(session?.exercises)) continue;
+    for (const entry of session.exercises) {
+      const matches = entry?.exerciseId ? String(entry.exerciseId) === exercise.id : entry?.name === exercise.name;
+      if (!matches || !Number.isFinite(numericWeight(entry.weight))) continue;
+      const index = nearestLevelIndex(exercise.levels, entry.weight);
+      if (Number.isInteger(source?.highestFailedIndex) && index > source.highestFailedIndex && entry.outcome === "failure") continue;
+      rebuilds = updateRebuilds(rebuilds, index, normalizePrescription(entry), entry.outcome);
+    }
+  }
+  return rebuilds;
 }
 
 function hasFailureIndex(source) {
@@ -786,6 +816,7 @@ function normalizeSnapshot(snapshot, exercise, sessions = []) {
     currentIndex,
     benchmarkIndex,
     highestFailedIndex: normalizeFailureIndex(snapshot, exercise, sessions),
+    rebuilds: normalizeRebuilds(snapshot, exercise, sessions),
     volumeChart
   };
 }
@@ -812,6 +843,7 @@ function exerciseSnapshot(exercise) {
     currentIndex: exercise.currentIndex,
     benchmarkIndex: exercise.benchmarkIndex,
     highestFailedIndex: exercise.highestFailedIndex,
+    rebuilds: { ...exercise.rebuilds },
     volumeChart: normalizeVolumeChart(exercise.volumeChart, exercise.levels.length)
   };
 }
@@ -822,6 +854,7 @@ function restoreExercise(exercise, snapshot) {
   exercise.benchmarkIndex = normalized.benchmarkIndex;
   exercise.volumeChart = normalized.volumeChart;
   exercise.highestFailedIndex = normalized.highestFailedIndex;
+  exercise.rebuilds = normalized.rebuilds;
 }
 
 function enabledExercises() {

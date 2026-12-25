@@ -368,6 +368,7 @@ function legacyCurlState(currentWeight = '55 lb') {
     return prescription;
   });
   delete curl.highestFailedIndex;
+  delete curl.rebuilds;
   state.sessions = [
     ['2025-02-05', '50 lb', 1, 5, 'success'],
     ['2025-02-04', '45 lb', 3, 6, 'success'],
@@ -384,7 +385,7 @@ function legacyCurlState(currentWeight = '55 lb') {
 }
 
 function withoutFailureTracking(value) {
-  return JSON.parse(JSON.stringify(value, (key, entry) => key === 'highestFailedIndex' ? undefined : entry));
+  return JSON.parse(JSON.stringify(value, (key, entry) => ['highestFailedIndex', 'rebuilds'].includes(key) ? undefined : entry));
 }
 
 test('legacy version-four loading preserves every chart and history entry while recovering the highest failed weight', () => {
@@ -407,7 +408,7 @@ test('legacy version-four loading preserves every chart and history entry while 
   assert.deepEqual(createApp(saved).readSavedState(), saved);
 });
 
-test('completed failure history makes a repeated sticking point advance its existing rebuild instead of restarting', () => {
+test('a completed success at a former sticking point clears its old rebuild even on legacy import', () => {
   const fixture = legacyCurlState('50 lb');
   const app = createApp(fixture);
   const curl = app.readState().exercises.find((exercise) => exercise.id === 'bicep-curls');
@@ -418,7 +419,7 @@ test('completed failure history makes a repeated sticking point advance its exis
   const saved = app.readSavedState();
   const rebuilt = saved.exercises.find((exercise) => exercise.id === curl.id);
   assert.equal(rebuilt.levels[rebuilt.currentIndex], '27.5 lb');
-  assert.deepEqual(progression.prescriptionAt(rebuilt), { sets: 2, reps: 7 });
+  assert.deepEqual(progression.prescriptionAt(rebuilt), { sets: 2, reps: 5 });
   assert.deepEqual(saved.sessions, fixture.sessions);
 });
 
@@ -438,6 +439,7 @@ test('a new failure starts fresh and repeated failures keep advancing across com
     currentIndex: initialCurl.currentIndex,
     benchmarkIndex: initialCurl.benchmarkIndex,
     highestFailedIndex: initialCurl.highestFailedIndex,
+    rebuilds: initialCurl.rebuilds,
     volumeChart: initialCurl.volumeChart
   });
   assert.deepEqual(saved.sessions, fixture.sessions);
@@ -634,4 +636,69 @@ test('Repeated backoffs stop at the minimum and unwind with undo or reset', () =
   assert.equal(restored.readState().exercises[0].currentIndex, lift.currentIndex - 5);
   restored.click('reset-workout');
   assert.deepEqual(restored.readState().exercises[0], lift);
+});
+
+test('legacy history recovers exact pending failures and Scared uses that rebuild without logging a failure', () => {
+  const fixture = legacyCurlState('45 lb');
+  const id = 'bicep-curls';
+  const curl = fixture.exercises.find(lift => lift.id === id);
+  curl.volumeChart[13] = { sets: 1, reps: 6 };
+  curl.highestFailedIndex = 15;
+  // Sessions are newest first. An older failure at 45 was resolved at 50.
+  for (const [weight, sets, reps, outcome] of [
+    ['55 lb', 1, 5, 'failure'],
+    ['45 lb', 1, 6, 'failure'],
+    ['40 lb', 3, 7, 'success'],
+    ['45 lb', 1, 6, 'skipped']
+  ]) {
+    fixture.sessions.unshift({ ...fixture.sessions[0], exercises: [historyEntry(curl, { weight, sets, reps, outcome })] });
+  }
+  const app = createApp(fixture);
+  const initial = app.readState();
+  const getCurl = source => source.readState().exercises.find(lift => lift.id === id);
+  app.click('scared', id);
+  const reloaded = createApp(app.readSavedState());
+  const backedOff = getCurl(reloaded);
+  assert.equal(backedOff.levels[backedOff.currentIndex], '25 lb');
+  assert.deepEqual(progression.prescriptionAt(backedOff), { sets: 3, reps: 6 });
+  assert.equal(reloaded.readState().active.results[id], undefined);
+  reloaded.click('undo-backoff', id);
+  assert.deepEqual(reloaded.readState(), initial);
+
+  reloaded.click('log-failure', id);
+  assert.deepEqual(progression.prescriptionAt(getCurl(reloaded)), { sets: 3, reps: 6 });
+  const restored = createApp();
+  restored.importBackup(reloaded.readSavedState());
+  restored.view('workout');
+  restored.click('undo-result', id);
+  assert.deepEqual(restored.readState(), initial);
+  restored.click('scared', id);
+  restored.click('log-success', id);
+  restored.click('complete-workout');
+  const history = restored.readSavedState().sessions;
+  assert.deepEqual(history[0].exercises[0].passedWeights, ['45 lb']);
+  assert.equal(history[0].exercises[0].outcome, 'success');
+  assert.equal(history[0].exercises[0].weight, '25 lb');
+  assert.deepEqual(history.slice(1), fixture.sessions);
+});
+
+test('a legacy active failure counts exactly once across reload and the next retry', () => {
+  const fixture = legacyCurlState();
+  const id = 'bicep-curls';
+  const app = createApp(fixture);
+  app.click('log-failure', id);
+  const oldSave = app.readSavedState();
+  delete oldSave.exercises.find(lift => lift.id === id).rebuilds;
+  delete oldSave.active.results[id].before.rebuilds;
+  const restored = createApp(createApp(oldSave).readSavedState());
+  restored.click('complete-workout');
+  for (let i = 0; i < 5; i++) {
+    restored.view('workout');
+    restored.click('log-success', id);
+    restored.click('complete-workout');
+  }
+  const retry = createApp(restored.readSavedState());
+  retry.click('log-failure', id);
+  const curl = retry.readState().exercises.find(lift => lift.id === id);
+  assert.deepEqual(progression.prescriptionAt(curl), { sets: 3, reps: 5 });
 });

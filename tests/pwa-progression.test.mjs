@@ -248,3 +248,49 @@ test('completing 10 mph advances running volume and rebuilds from 7.5 mph', () =
   assert.deepEqual(prescriptionAt(next), { sets: 2, reps: 5 });
   assert.deepEqual(next.volumeChart[14], { sets: 2, reps: 5 });
 });
+
+test('nested curl failures advance only the matching unresolved weight and volume', () => {
+  let curl = curlsAt55();
+  curl.volumeChart = makeVolumeChart(curl.levels.length);
+  curl.highestFailedIndex = null;
+  function failAt(weight, sets, reps) {
+    curl = succeedUntil(curl, curl.levels.indexOf(weight));
+    assert.equal(curl.levels[curl.currentIndex], weight);
+    assert.deepEqual(prescriptionAt(curl), { sets, reps });
+    curl = progressExercise(curl, 'failure');
+  }
+
+  for (let i = 0; i < 2; i++) failAt('55 lb', 1, 5);
+  for (let i = 0; i < 3; i++) failAt('50 lb', 3, 5);
+  for (let i = 0; i < 3; i++) failAt('45 lb', 3, 6);
+  assert.deepEqual(curl.volumeChart[12], { sets: 3, reps: 7 }); // 40 lb
+  assert.deepEqual(curl.volumeChart[13], { sets: 3, reps: 6 }); // 45 lb
+  assert.deepEqual(curl.volumeChart[14], { sets: 3, reps: 5 }); // 50 lb
+
+  failAt('55 lb', 1, 5);
+  assert.equal(curl.levels[curl.currentIndex], '30 lb');
+  assert.deepEqual(curl.volumeChart.slice(10, 15), makeVolumeChart(5, { sets: 1, reps: 6 }));
+  assert.deepEqual(curl.volumeChart[15], { sets: 1, reps: 5 });
+  for (const expected of [{ sets: 2, reps: 6 }, { sets: 3, reps: 6 }, { sets: 1, reps: 7 }]) {
+    failAt('45 lb', 1, 6);
+    assert.equal(curl.levels[curl.currentIndex], '25 lb');
+    assert.deepEqual(curl.volumeChart.slice(8, 13), makeVolumeChart(5, expected));
+    assert.deepEqual(curl.volumeChart[13], { sets: 1, reps: 6 });
+  }
+  failAt('55 lb', 1, 5);
+  assert.deepEqual(curl.volumeChart.slice(10, 15), makeVolumeChart(5, { sets: 2, reps: 6 }));
+});
+
+test('different volume at the same weight starts fresh, skips preserve and success clears the rebuild', () => {
+  const original = exerciseAt(7);
+  const failed = progressExercise(original, 'failure');
+  const retry = succeedUntil(failed, 7);
+  const skipped = progressExercise(retry, 'skipped');
+  assert.deepEqual(prescriptionAt(progressExercise(skipped, 'failure')), { sets: 3, reps: 5 });
+  const changed = structuredClone(retry);
+  changed.volumeChart[7] = { sets: 1, reps: 6 };
+  assert.deepEqual(prescriptionAt(progressExercise(changed, 'failure')), { sets: 2, reps: 6 });
+  const cleared = progressExercise(retry, 'success');
+  assert.deepEqual(prescriptionAt(progressExercise({ ...cleared, currentIndex: 7 }, 'failure')), { sets: 2, reps: 5 });
+  assert.deepEqual(prescriptionAt(progressExercise(retry, 'failure')), { sets: 3, reps: 5 });
+});
