@@ -153,6 +153,19 @@ function renderWorkout() {
   app.append(list);
 }
 
+function lastAttempt(exercise) {
+  // Saved sessions are newest first. A skipped entry records no attempt.
+  for (const session of state.sessions) {
+    if (!Array.isArray(session?.exercises)) continue;
+    const entry = session.exercises.find(item =>
+      item && (item.exerciseId ? item.exerciseId === exercise.id : item.name === exercise.name) &&
+      (item.outcome === "success" || item.outcome === "failure")
+    );
+    if (entry) return { entry, day: sessionDateKey(session) };
+  }
+  return null;
+}
+
 function renderExercise(exercise, result) {
   const card = el("article", undefined, "exercise-card");
   const cardHeading = el("div", undefined, "card-heading");
@@ -166,6 +179,15 @@ function renderExercise(exercise, result) {
   levelBlock.append(el("div", result ? "Next prescription" : "Current prescription", "level-label"));
   levelBlock.append(el("p", currentWeight(exercise), "level-value"));
   levelBlock.append(el("p", `${prescriptionText(exercise, prescription)} · benchmark ${exercise.levels[exercise.benchmarkIndex]}`, "prescription-meta"));
+
+  const previous = lastAttempt(exercise);
+  if (previous) {
+    const { entry, day } = previous;
+    const outcome = entry.outcome === "success" ? "Done" : "Failed";
+    const dose = entry.sets > 0 && entry.reps > 0 ? prescriptionText(exercise, entry, true) + " at " : "";
+    const when = day ? " (" + formatDate(day) + ")" : "";
+    levelBlock.append(el("p", `Last attempt${when}: ${outcome} · ${dose}${entry.weight}`, "prescription-meta"));
+  }
 
   if (exercise.volumeUnit === "minutes") {
     levelBlock.append(el("p", runningPlanText(prescription, currentWeight(exercise)), "prescription-meta"));
