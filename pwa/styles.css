@@ -339,6 +339,11 @@ h3 {
 }
 
 @media (any-pointer: coarse) {
+  .settings-card .button.compact {
+    min-height: 44px;
+    font-size: 0.875rem;
+  }
+
   .logged-state {
     padding-block: 0.2rem;
   }
@@ -464,6 +469,11 @@ h3 {
   border-top: 1px solid var(--border);
   margin-top: 1rem;
   padding-top: 1rem;
+}
+
+.settings-footer .button {
+  flex-shrink: 0;
+  max-width: 100%;
 }
 
 .data-card {
